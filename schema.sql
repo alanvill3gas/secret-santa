@@ -1,0 +1,16 @@
+create table events(id uuid primary key default gen_random_uuid(), name text not null, budget numeric not null, mode text not null, exchange_date date, drawn boolean default false);
+create table people(id uuid primary key default gen_random_uuid(), event_id uuid not null references events on delete cascade, name text not null, password text, phone text, host boolean default false, recipient uuid references people, unique(event_id,name));
+create table wishes(id uuid primary key default gen_random_uuid(), person uuid not null references people on delete cascade, title text not null, url text, price numeric, notes text);
+create table messages(id uuid primary key default gen_random_uuid(), sender uuid not null references people on delete cascade, receiver uuid not null references people on delete cascade, body text not null, created_at timestamptz default now(), read boolean default false);
+create table limits(key text primary key, hits int not null, expires timestamptz not null);
+alter table events enable row level security;
+alter table people enable row level security;
+alter table wishes enable row level security;
+alter table messages enable row level security;
+alter table limits enable row level security;
+create or replace function public.throttle(k text, max_hits int, seconds int) returns boolean language plpgsql as $$ declare n int; begin insert into limits values(k,1,now()+make_interval(secs=>seconds)) on conflict(key) do update set hits=case when limits.expires<now() then 1 else limits.hits+1 end, expires=case when limits.expires<now() then now()+make_interval(secs=>seconds) else limits.expires end returning hits into n; return n<=max_hits; end $$;
+create or replace function public.draw_event(e uuid, ids uuid[], recipients uuid[]) returns void language plpgsql as $$ begin perform 1 from events where id=e and not drawn for update; if not found then raise exception 'Already drawn'; end if; for i in 1..array_length(ids,1) loop update people set recipient=recipients[i] where id=ids[i] and event_id=e; end loop; update events set drawn=true where id=e; end $$;
+revoke execute on function public.throttle(text,int,int) from public,anon,authenticated;
+revoke execute on function public.draw_event(uuid,uuid[],uuid[]) from public,anon,authenticated;
+grant execute on function public.throttle(text,int,int) to service_role;
+grant execute on function public.draw_event(uuid,uuid[],uuid[]) to service_role;
